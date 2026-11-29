@@ -6570,9 +6570,9 @@ async def main() -> None:
         
         # URLのチェックはselector側で実施済みのため、ここでは重複判定を行わない
 
-        # TTL（3年後）
+        # TTL（約半年後）
         from datetime import timedelta
-        ttl_timestamp = int((datetime.now(timezone.utc) + timedelta(days=1095)).timestamp())
+        ttl_timestamp = int((datetime.now(timezone.utc) + timedelta(days=180)).timestamp())
 
         item = {
             "url": url,  # 主キーをurlに変更
