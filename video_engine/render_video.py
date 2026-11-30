@@ -6347,9 +6347,15 @@ async def main() -> None:
 
         # amazon_keyword を概要欄の「おすすめ商品」セクション直下に挿入
         amazon_keyword = data.get("amazon_keyword", "").strip()
+        meta = data.get("meta", {})
+        source_url = meta.get("source_url", "").strip()
+        source_line = ""
+        if source_url:
+            source_line = f"\n\n記事ソース：{source_url}"
+            description = description.rstrip() + source_line
         if amazon_keyword:
             amazon_product_url = fetch_amazon_product_url(amazon_keyword)
-            amazon_line = f"{amazon_product_url} ・{amazon_keyword}"
+            amazon_line = f"{amazon_product_url} ・{amazon_keyword}\n※Amazonリンクは参考検索です。記事内の販売店・セール価格とは異なる場合があります。"
             insert_marker = "おすすめ商品はこちらからご購入いただけます："
             if insert_marker in description:
                 description = description.replace(
@@ -6373,7 +6379,6 @@ async def main() -> None:
             print(f"[DESCRIPTION] tagsを概要欄に追加: {tags_text[:50]}...")
 
         thumbnail_data = data.get("thumbnail", {})
-        meta = data.get("meta", {})
         url = meta.get("url")
         if not url:
             print("ERROR: meta.url が存在しません。アップロード前に処理を中止します。")
