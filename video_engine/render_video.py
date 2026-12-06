@@ -4141,6 +4141,8 @@ async def get_ai_selected_image(script_data: Dict[str, Any]) -> List[str]:
         relaxed_retry_threshold = 8
         found_suitable_images = []
         relaxed_retry_candidates = []
+        fallback_candidates = []
+        fallback_urls = set()
         
         for i, keyword in enumerate(keywords):
             print(f"[IMAGE SEARCH] === Keyword {i+1}/{len(keywords)}: '{keyword}' ===")
@@ -4203,6 +4205,16 @@ async def get_ai_selected_image(script_data: Dict[str, Any]) -> List[str]:
                             f"{len(source_candidates)} source-page candidates; "
                             f"{len(pre_filtered_images)} total candidates now"
                         )
+
+                # 評価APIが候補を全件不採用にした場合でも、別キーワードの候補を
+                # 捨てずに後段のダウンロード・バリデーション用フォールバックへ残す。
+                # pre_filter 済みの候補だけを対象にすることで、明らかな危険画像は
+                # フォールバックでも採用しない。
+                for candidate in pre_filtered_images:
+                    candidate_url = candidate.get('url')
+                    if candidate_url and candidate_url not in fallback_urls:
+                        fallback_candidates.append(candidate)
+                        fallback_urls.add(candidate_url)
 
                 if not pre_filtered_images:
                     print(f"[IMAGE SEARCH] No unblocked images for keyword '{keyword}'")
@@ -4339,6 +4351,37 @@ async def get_ai_selected_image(script_data: Dict[str, Any]) -> List[str]:
                 else:
                     download_failures += 1
                     print(f"[IMAGE RELAXED] Relaxed download failed: {candidate.get('title', 'N/A')}")
+
+        # 評価APIが全候補を不採用にした場合、または採用枚数が少ない場合の
+        # フォールバック。全キーワードを試した後にまとめて処理することで、
+        # 1ワードの失敗で他ワードの候補を無駄にしない。
+        if len(found_suitable_images) < max_total_images and fallback_candidates:
+            print(
+                f"[IMAGE FALLBACK] Trying {len(fallback_candidates)} candidates "
+                f"from all keywords (currently {len(found_suitable_images)} images)"
+            )
+            used_urls = {img['url'] for img in found_suitable_images}
+            for candidate in fallback_candidates:
+                if len(found_suitable_images) >= max_total_images:
+                    break
+
+                candidate_url = candidate.get('url')
+                if not candidate_url or candidate_url in used_urls:
+                    continue
+
+                print(f"[IMAGE FALLBACK] Attempting download: {candidate.get('title', 'N/A')}")
+                image_path = download_image_from_url(candidate_url)
+                if image_path:
+                    found_suitable_images.append({
+                        'path': image_path,
+                        'title': candidate.get('title', 'N/A'),
+                        'url': candidate_url
+                    })
+                    used_urls.add(candidate_url)
+                    print(f"[IMAGE FALLBACK] Successfully downloaded: {candidate.get('title', 'N/A')}")
+                else:
+                    download_failures += 1
+                    print(f"[IMAGE FALLBACK] Download failed: {candidate.get('title', 'N/A')}")
         
         # 規定枚数に達したか確認
         if found_suitable_images:
