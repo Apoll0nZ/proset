@@ -10,7 +10,7 @@ import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, quote
 import random
 import requests
 
@@ -2269,6 +2269,87 @@ def is_corporate_logo_or_icon(url: str, alt: str, width: int, height: int) -> bo
     
     return False  # 企業ロゴやアイコンは積極的に使用するため除外しない
 
+async def search_images_with_wikimedia(keyword: str, max_results: int = 10) -> List[Dict[str, str]]:
+    """Wikimedia Commons APIから画像候補を取得する（APIキー不要）。"""
+    global _image_search_cache
+
+    cache_key = f"wikimedia_{keyword}_{max_results}"
+    if cache_key in _image_search_cache:
+        print(f"[CACHE] Using Wikimedia results for '{keyword}'")
+        return _image_search_cache[cache_key]
+
+    api_url = "https://commons.wikimedia.org/w/api.php"
+    params = {
+        "action": "query",
+        "format": "json",
+        "origin": "*",
+        "generator": "search",
+        "gsrsearch": keyword,
+        "gsrnamespace": 6,
+        "gsrlimit": min(max_results, 50),
+        "prop": "imageinfo",
+        "iiprop": "url|mime|size|extmetadata",
+        "iiurlwidth": 1600,
+    }
+    headers = {
+        "User-Agent": "youtube-video-engine/1.0 (image search; contact project owner)"
+    }
+
+    try:
+        print(f"[WIKIMEDIA] Searching Commons for: {keyword}")
+        response = requests.get(api_url, params=params, headers=headers, timeout=20)
+        response.raise_for_status()
+        data = response.json()
+        pages = data.get("query", {}).get("pages", {})
+        images = []
+
+        def metadata_value(metadata, name):
+            item = metadata.get(name, {}) if isinstance(metadata, dict) else {}
+            return item.get("value", "") if isinstance(item, dict) else str(item or "")
+
+        for page in pages.values():
+            image_info = (page.get("imageinfo") or [{}])[0]
+            image_url = image_info.get("url", "")
+            mime = (image_info.get("mime") or "").lower()
+            if not image_url.startswith(("http://", "https://")):
+                continue
+            if mime and not mime.startswith("image/"):
+                continue
+            if is_duplicate_image_url(image_url):
+                continue
+
+            title = page.get("title", "").removeprefix("File:")
+            metadata = image_info.get("extmetadata") or {}
+            source_page_url = "https://commons.wikimedia.org/wiki/" + quote(
+                page.get("title", "").replace(" ", "_"), safe="/:"
+            )
+            images.append({
+                "url": image_url,
+                "title": title or keyword,
+                "is_google_thumbnail": False,
+                "source_page_url": source_page_url,
+                "thumbnail_url": image_info.get("thumburl", ""),
+                "method": "wikimedia_commons_api",
+                "width": image_info.get("width", 0),
+                "height": image_info.get("height", 0),
+                "license": metadata_value(metadata, "LicenseShortName"),
+                "license_url": metadata_value(metadata, "LicenseUrl"),
+                "creator": metadata_value(metadata, "Artist"),
+                "credit": metadata_value(metadata, "Credit"),
+            })
+            add_used_image_url(image_url)
+            if len(images) >= max_results:
+                break
+
+        _image_search_cache[cache_key] = images
+        print(f"[WIKIMEDIA] Found {len(images)} images for '{keyword}'")
+        return images
+    except Exception as e:
+        print(f"[WIKIMEDIA] Search failed for '{keyword}': {type(e).__name__}: {e}")
+        _image_search_cache[cache_key] = []
+        return []
+
+
 async def search_images_with_playwright(keyword: str, max_results: int = 10) -> List[Dict[str, str]]:
     """Bing Image SearchからJSONメタデータで画像URLを取得（固有名詞のみ・直接抽出）"""
     
@@ -4148,9 +4229,13 @@ async def get_ai_selected_image(script_data: Dict[str, Any]) -> List[str]:
             print(f"[IMAGE SEARCH] === Keyword {i+1}/{len(keywords)}: '{keyword}' ===")
             
             try:
-                # 画像検索実行（取得数を調整）
-                print(f"[IMAGE SEARCH] Searching images for keyword: '{keyword}'")
-                images = await search_images_with_playwright(keyword, max_results=16)  # 10→16に調整
+                # Bingをメイン検索に使い、候補がない場合だけAPIキー不要の
+                # Wikimedia Commonsへフォールバックする。
+                print(f"[IMAGE SEARCH] Searching Bing images for keyword: '{keyword}'")
+                images = await search_images_with_playwright(keyword, max_results=16)
+                if not images:
+                    print(f"[IMAGE SEARCH] Bing returned no images; falling back to Wikimedia for '{keyword}'")
+                    images = await search_images_with_wikimedia(keyword, max_results=16)
                 
                 if not images:
                     print(f"[IMAGE SEARCH] No images found for keyword: '{keyword}'")
